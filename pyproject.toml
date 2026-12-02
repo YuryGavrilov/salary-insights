@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "data-ai-salary-api"
+version = "0.1.0"
+description = "REST API для анализа зарплат в сфере данных и ИИ"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.141.1,<1",
+    "pydantic>=2,<3",
+    "python-multipart>=0.0.18,<1",
+    "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx2>=2,<3",
+    "pytest>=8.3,<10",
+]
+
+[tool.setuptools.packages.find]
+include = ["salary_api*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
