@@ -1,4 +1,6 @@
 import csv
+from functools import cache
+from importlib.resources import files
 from io import StringIO
 
 REQUIRED_COLUMNS = (
@@ -62,3 +64,10 @@ def read_dataset(content: bytes) -> Dataset:
         raise DatasetError("В CSV нет строк с данными.")
 
     return rows
+
+
+@cache
+def load_default_dataset() -> Dataset:
+    """Прочитать встроенный датасет при первом запросе статистики."""
+    csv_file = files("salary_api").joinpath("data", "salaries.csv")
+    return read_dataset(csv_file.read_bytes())
