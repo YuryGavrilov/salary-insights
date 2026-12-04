@@ -1,3 +1,4 @@
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -33,6 +34,32 @@ def test_median_uses_numeric_salaries_from_uploaded_csv() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"median_salary_usd": 200.5, "rows_used": 2}
+
+
+def test_median_filters_uploaded_csv_by_year() -> None:
+    sample = Path(__file__).resolve().parents[1] / "examples" / "salaries.csv"
+    with TestClient(app) as client:
+        upload = client.post(
+            "/datasets",
+            files={"file": (sample.name, sample.read_bytes(), "text/csv")},
+        )
+        assert upload.status_code == 201
+        response = client.get(
+            "/stats/median",
+            params={"dataset_id": upload.json()["dataset_id"], "year": 2025},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"median_salary_usd": 82_000.0, "rows_used": 2}
+
+
+def test_year_without_records_returns_422() -> None:
+    with TestClient(app) as client:
+        dataset_id = upload_salaries(client, ["100"])
+        response = client.get("/stats/median", params={"dataset_id": dataset_id, "year": 2024})
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "В датасете нет записей за 2024 год."}
 
 
 def test_unknown_dataset_returns_404() -> None:
