@@ -8,7 +8,7 @@ class EmptySalaryDataError(ValueError):
 
 
 def calculate_median_salary(
-    dataset: Dataset, *, year: int | None = None
+    dataset: Dataset, *, year: int | None = None, title: str | None = None
 ) -> tuple[float, int]:
     """Вернуть медиану зарплат в долларах и количество учтённых строк."""
     if year is not None:
@@ -16,6 +16,17 @@ def calculate_median_salary(
         dataset = [row for row in dataset if row["work_year"].strip() == selected_year]
         if not dataset:
             raise EmptySalaryDataError(f"В датасете нет записей за {year} год.")
+
+    selected_title = (title or "").strip()
+    if selected_title:
+        title_key = selected_title.casefold()
+        dataset = [
+            row for row in dataset if row["job_title"].strip().casefold() == title_key
+        ]
+        if not dataset:
+            raise EmptySalaryDataError(
+                f"В выборке нет записей по должности «{selected_title}»."
+            )
 
     salaries = pd.Series([row["salary_in_usd"] for row in dataset], dtype="string")
     amounts = pd.to_numeric(salaries, errors="coerce")

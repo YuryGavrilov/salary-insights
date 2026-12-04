@@ -47,15 +47,17 @@ def upload_dataset(file: UploadFile) -> DatasetUpload:
     },
 )
 def salary_median(
-    dataset_id: UUID | None = None, year: int | None = None
+    dataset_id: UUID | None = None,
+    year: int | None = None,
+    title: str | None = None,
 ) -> MedianSalary:
-    """Посчитать медиану для выбранного датасета с учётом фильтра по году."""
+    """Посчитать медиану с фильтрами по году и должности."""
     dataset = load_default_dataset() if dataset_id is None else datasets.get(dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Датасет с таким ID не найден.")
 
     try:
-        median, rows_used = calculate_median_salary(dataset, year=year)
+        median, rows_used = calculate_median_salary(dataset, year=year, title=title)
     except EmptySalaryDataError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 

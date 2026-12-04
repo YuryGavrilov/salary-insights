@@ -62,6 +62,47 @@ def test_year_without_records_returns_422() -> None:
     assert response.json() == {"detail": "В датасете нет записей за 2024 год."}
 
 
+def test_median_filters_uploaded_csv_by_title_and_year() -> None:
+    rows = [
+        ",".join(REQUIRED_COLUMNS),
+        "Data Analyst,72000,2025,EN,100",
+        " data analyst ,92000,2025,MI,50",
+        "Data Analyst,110000,2024,SE,0",
+        "Senior Data Analyst,160000,2025,SE,0",
+    ]
+    csv_content = "\n".join(rows).encode("utf-8")
+    with TestClient(app) as client:
+        upload = client.post(
+            "/datasets",
+            files={"file": ("salaries.csv", csv_content, "text/csv")},
+        )
+        assert upload.status_code == 201
+        response = client.get(
+            "/stats/median",
+            params={
+                "dataset_id": upload.json()["dataset_id"],
+                "year": 2025,
+                "title": " DATA ANALYST ",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"median_salary_usd": 82_000.0, "rows_used": 2}
+
+
+def test_title_without_records_returns_422() -> None:
+    with TestClient(app) as client:
+        dataset_id = upload_salaries(client, ["100"])
+        response = client.get(
+            "/stats/median", params={"dataset_id": dataset_id, "title": "ML Engineer"}
+        )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "В выборке нет записей по должности «ML Engineer»."
+    }
+
+
 def test_unknown_dataset_returns_404() -> None:
     with TestClient(app) as client:
         response = client.get("/stats/median", params={"dataset_id": str(uuid4())})
