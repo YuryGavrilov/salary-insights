@@ -37,6 +37,23 @@ def test_median_uses_numeric_salaries_from_uploaded_csv() -> None:
     assert response.json() == {"median_salary_usd": 200.5, "rows_used": 2}
 
 
+def test_estimate_calculates_quartiles_for_the_same_sample_as_median() -> None:
+    with TestClient(app) as client:
+        dataset_id = upload_salaries(client, ["100", "200", "300", "400", "0", "N/A"])
+        median_response = client.get("/stats/median", params={"dataset_id": dataset_id})
+        estimate_response = client.get("/estimate", params={"dataset_id": dataset_id})
+
+    assert median_response.status_code == 200
+    assert estimate_response.status_code == 200
+    assert median_response.json() == {"median_salary_usd": 250.0, "rows_used": 4}
+    assert estimate_response.json() == {
+        "p25": 175.0,
+        "median": 250.0,
+        "p75": 325.0,
+        "rows_used": 4,
+    }
+
+
 def test_median_filters_uploaded_csv_by_year() -> None:
     sample = Path(__file__).resolve().parents[1] / "examples" / "salaries.csv"
     with TestClient(app) as client:
@@ -104,7 +121,16 @@ def test_title_without_records_returns_422() -> None:
     }
 
 
-def test_median_filters_by_experience_and_remote_ratio() -> None:
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ("/stats/median", {"median_salary_usd": 92_000.0, "rows_used": 1}),
+        ("/estimate", {"p25": 92_000.0, "median": 92_000.0, "p75": 92_000.0, "rows_used": 1}),
+    ],
+)
+def test_statistics_filter_by_experience_and_remote_ratio(
+    endpoint: str, expected: dict[str, float | int]
+) -> None:
     rows = [
         ",".join(REQUIRED_COLUMNS),
         "Data Analyst,72000,2025,EN,0",
@@ -122,7 +148,7 @@ def test_median_filters_by_experience_and_remote_ratio() -> None:
         )
         assert upload.status_code == 201
         response = client.get(
-            "/stats/median",
+            endpoint,
             params={
                 "dataset_id": upload.json()["dataset_id"],
                 "title": "Data Analyst",
@@ -133,7 +159,7 @@ def test_median_filters_by_experience_and_remote_ratio() -> None:
         )
 
     assert response.status_code == 200
-    assert response.json() == {"median_salary_usd": 92_000.0, "rows_used": 1}
+    assert response.json() == expected
 
 
 @pytest.mark.parametrize(
@@ -162,17 +188,19 @@ def test_remote_ratio_outside_percentage_returns_422() -> None:
     assert response.json()["detail"][0]["loc"] == ["query", "remote_ratio"]
 
 
-def test_unknown_dataset_returns_404() -> None:
+@pytest.mark.parametrize("endpoint", ["/stats/median", "/estimate"])
+def test_unknown_dataset_returns_404(endpoint: str) -> None:
     with TestClient(app) as client:
-        response = client.get("/stats/median", params={"dataset_id": str(uuid4())})
+        response = client.get(endpoint, params={"dataset_id": str(uuid4())})
 
     assert response.status_code == 404
 
 
-def test_dataset_without_valid_salaries_returns_422() -> None:
+@pytest.mark.parametrize("endpoint", ["/stats/median", "/estimate"])
+def test_dataset_without_valid_salaries_returns_422(endpoint: str) -> None:
     with TestClient(app) as client:
         dataset_id = upload_salaries(client, ["N/A", "0"])
-        response = client.get("/stats/median", params={"dataset_id": dataset_id})
+        response = client.get(endpoint, params={"dataset_id": dataset_id})
 
     assert response.status_code == 422
     assert response.json() == {

@@ -1,14 +1,19 @@
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile
+from pandas import Series
 from pydantic import BaseModel
 
 from salary_api.datasets import Dataset, DatasetError, load_default_dataset, read_dataset
-from salary_api.stats import EmptySalaryDataError, calculate_median_salary
+from salary_api.stats import EmptySalaryDataError, select_salary_amounts
 
 app = FastAPI(title="Data & AI Salary API", version="0.2.0")
 datasets: dict[UUID, Dataset] = {}
+SALARY_RESPONSES: dict[int | str, dict[str, str]] = {
+    404: {"description": "Датасет с указанным ID не найден"},
+    422: {"description": "Некорректный параметр или нет зарплат для расчёта"},
+}
 
 
 class DatasetUpload(BaseModel):
@@ -18,6 +23,13 @@ class DatasetUpload(BaseModel):
 
 class MedianSalary(BaseModel):
     median_salary_usd: float
+    rows_used: int
+
+
+class SalaryEstimate(BaseModel):
+    p25: float
+    median: float
+    p75: float
     rows_used: int
 
 
@@ -39,28 +51,20 @@ def upload_dataset(file: UploadFile) -> DatasetUpload:
     return DatasetUpload(dataset_id=dataset_id, rows=len(rows))
 
 
-@app.get(
-    "/stats/median",
-    summary="Получить медиану зарплат в долларах",
-    responses={
-        404: {"description": "Датасет с указанным ID не найден"},
-        422: {"description": "Некорректный параметр или нет зарплат для расчёта"},
-    },
-)
-def salary_median(
+def get_salary_amounts(
     dataset_id: UUID | None = None,
     year: int | None = None,
     title: str | None = None,
     experience_level: str | None = None,
     remote_ratio: Annotated[int | None, Query(ge=0, le=100)] = None,
-) -> MedianSalary:
-    """Посчитать медиану по записям, которые соответствуют фильтрам."""
+) -> Series:
+    """Получить зарплаты по выбранному датасету и фильтрам."""
     dataset = load_default_dataset() if dataset_id is None else datasets.get(dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Датасет с таким ID не найден.")
 
     try:
-        median, rows_used = calculate_median_salary(
+        return select_salary_amounts(
             dataset,
             year=year,
             title=title,
@@ -70,4 +74,31 @@ def salary_median(
     except EmptySalaryDataError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
-    return MedianSalary(median_salary_usd=median, rows_used=rows_used)
+
+@app.get(
+    "/stats/median",
+    summary="Получить медиану зарплат в долларах",
+    responses=SALARY_RESPONSES,
+)
+def salary_median(salaries: Annotated[Series, Depends(get_salary_amounts)]) -> MedianSalary:
+    """Посчитать медиану по записям, которые соответствуют фильтрам."""
+    return MedianSalary(
+        median_salary_usd=float(salaries.quantile(0.5)),
+        rows_used=len(salaries),
+    )
+
+
+@app.get(
+    "/estimate",
+    summary="Получить зарплатную вилку в долларах",
+    responses=SALARY_RESPONSES,
+)
+def salary_estimate(salaries: Annotated[Series, Depends(get_salary_amounts)]) -> SalaryEstimate:
+    """Посчитать 25-й, 50-й и 75-й процентили зарплат."""
+    quartiles = salaries.quantile([0.25, 0.5, 0.75])
+    return SalaryEstimate(
+        p25=float(quartiles.at[0.25]),
+        median=float(quartiles.at[0.5]),
+        p75=float(quartiles.at[0.75]),
+        rows_used=len(salaries),
+    )

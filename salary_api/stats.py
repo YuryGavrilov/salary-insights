@@ -7,15 +7,15 @@ class EmptySalaryDataError(ValueError):
     """В датасете нет зарплат для расчёта."""
 
 
-def calculate_median_salary(
+def select_salary_amounts(
     dataset: Dataset,
     *,
     year: int | None = None,
     title: str | None = None,
     experience_level: str | None = None,
     remote_ratio: int | None = None,
-) -> tuple[float, int]:
-    """Вернуть медиану зарплат в долларах и количество учтённых строк."""
+) -> pd.Series:
+    """Отобрать положительные конечные зарплаты по заданным фильтрам."""
     if year is not None:
         selected_year = str(year)
         dataset = [row for row in dataset if row["work_year"].strip() == selected_year]
@@ -66,4 +66,4 @@ def calculate_median_salary(
     if valid_amounts.empty:
         raise EmptySalaryDataError("В датасете нет положительных числовых зарплат.")
 
-    return float(valid_amounts.quantile(0.5)), len(valid_amounts)
+    return valid_amounts
