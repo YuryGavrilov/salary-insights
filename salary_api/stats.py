@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from math import isfinite
 
 import pandas as pd
+from pydantic import BaseModel
 
 from salary_api.datasets import Dataset
 from salary_api.profiles import ProfileCalculationError, ProfileSettings
@@ -10,6 +11,23 @@ from salary_api.title_rules import resolve_title
 
 class EmptySalaryDataError(ValueError):
     """В датасете нет зарплат для расчёта."""
+
+
+class SalaryEstimate(BaseModel):
+    p25: float
+    median: float
+    p75: float
+    rows_used: int
+
+
+def estimate_salary(salaries: pd.Series) -> SalaryEstimate:
+    quartiles = salaries.quantile([0.25, 0.5, 0.75])
+    return SalaryEstimate(
+        p25=float(quartiles.at[0.25]),
+        median=float(quartiles.at[0.5]),
+        p75=float(quartiles.at[0.75]),
+        rows_used=len(salaries),
+    )
 
 
 def apply_profile(salaries: pd.Series, profile: ProfileSettings) -> pd.Series:

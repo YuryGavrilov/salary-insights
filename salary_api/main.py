@@ -1,16 +1,23 @@
+from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pandas import Series
 from pydantic import BaseModel
 
 from salary_api.datasets import Dataset, DatasetError, load_default_dataset, read_dataset
 from salary_api.profiles import Profile, get_profile
 from salary_api.profiles import router as profiles_router
+from salary_api.report import iter_salary_report
 from salary_api.settings_store import SettingsError
-from salary_api.stats import EmptySalaryDataError, select_salary_amounts
+from salary_api.stats import (
+    EmptySalaryDataError,
+    SalaryEstimate,
+    estimate_salary,
+    select_salary_amounts,
+)
 from salary_api.title_rules import get_title_aliases, resolve_title
 from salary_api.title_rules import router as title_rules_router
 
@@ -22,7 +29,17 @@ SALARY_RESPONSES: dict[int | str, dict[str, str]] = {
     404: {"description": "Датасет или профиль с указанным ID не найден"},
     422: {"description": "Некорректный параметр или невозможен расчёт"},
 }
-SalarySample = tuple[Series, Profile | None]
+
+
+@dataclass(frozen=True)
+class SalarySample:
+    salaries: Series
+    profile: Profile | None
+    dataset_id: UUID | None
+    year: int | None
+    title: str | None
+    experience_level: str | None
+    remote_ratio: int | None
 
 
 @app.exception_handler(SettingsError)
@@ -37,13 +54,6 @@ class DatasetUpload(BaseModel):
 
 class MedianSalary(BaseModel):
     median_salary_usd: float
-    rows_used: int
-
-
-class SalaryEstimate(BaseModel):
-    p25: float
-    median: float
-    p75: float
     rows_used: int
 
 
@@ -125,7 +135,15 @@ def get_salary_sample(
     except EmptySalaryDataError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
-    return salaries, profile
+    return SalarySample(
+        salaries=salaries,
+        profile=profile,
+        dataset_id=dataset_id,
+        year=year,
+        title=title,
+        experience_level=experience_level,
+        remote_ratio=remote_ratio,
+    )
 
 
 @app.get(
@@ -137,7 +155,7 @@ def salary_median(
     sample: Annotated[SalarySample, Depends(get_salary_sample)],
 ) -> ProfiledMedianSalary | MedianSalary:
     """Посчитать медиану по записям, которые соответствуют фильтрам."""
-    salaries, profile = sample
+    salaries, profile = sample.salaries, sample.profile
     median = float(salaries.quantile(0.5))
     if profile is None:
         return MedianSalary(median_salary_usd=median, rows_used=len(salaries))
@@ -158,18 +176,46 @@ def salary_estimate(
     sample: Annotated[SalarySample, Depends(get_salary_sample)],
 ) -> ProfiledSalaryEstimate | SalaryEstimate:
     """Посчитать 25-й, 50-й и 75-й процентили зарплат."""
-    salaries, profile = sample
-    quartiles = salaries.quantile([0.25, 0.5, 0.75])
-    estimate = SalaryEstimate(
-        p25=float(quartiles.at[0.25]),
-        median=float(quartiles.at[0.5]),
-        p75=float(quartiles.at[0.75]),
-        rows_used=len(salaries),
-    )
+    estimate = estimate_salary(sample.salaries)
+    profile = sample.profile
     if profile is None:
         return estimate
     return ProfiledSalaryEstimate(
         **estimate.model_dump(), currency=profile.currency, period=profile.period
+    )
+
+
+@app.get(
+    "/report",
+    summary="Скачать отчёт по зарплатам",
+    response_class=StreamingResponse,
+    responses={
+        **SALARY_RESPONSES,
+        200: {
+            "description": "Отчёт в формате Markdown",
+            "content": {"text/markdown": {"schema": {"type": "string", "format": "binary"}}},
+        },
+    },
+)
+def download_salary_report(
+    sample: Annotated[SalarySample, Depends(get_salary_sample)],
+) -> StreamingResponse:
+    """Скачать результаты расчёта с фильтрами и единицами измерения."""
+    profile = sample.profile
+    details = {
+        "Датасет": str(sample.dataset_id or "aijobs.net (встроенный)"),
+        "Должность": (sample.title or "").strip() or "Все должности",
+        "Год": "Все годы" if sample.year is None else str(sample.year),
+        "Уровень опыта": (sample.experience_level or "").strip().upper() or "Любой",
+        "Удалённая работа": "Любая" if sample.remote_ratio is None else f"{sample.remote_ratio}%",
+        "Профиль": profile.name if profile else "Стандартный расчёт",
+        "Валюта": profile.currency if profile else "USD",
+        "Период": "Месяц" if profile and profile.period == "month" else "Год",
+    }
+    return StreamingResponse(
+        iter_salary_report(details, estimate_salary(sample.salaries)),
+        media_type="text/markdown",
+        headers={"Content-Disposition": 'attachment; filename="salary-report.md"'},
     )
 
 
