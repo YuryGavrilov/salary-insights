@@ -7,12 +7,16 @@ from pandas import Series
 from pydantic import BaseModel
 
 from salary_api.datasets import Dataset, DatasetError, load_default_dataset, read_dataset
-from salary_api.profiles import Profile, ProfileError, get_profile
+from salary_api.profiles import Profile, get_profile
 from salary_api.profiles import router as profiles_router
+from salary_api.settings_store import SettingsError
 from salary_api.stats import EmptySalaryDataError, select_salary_amounts
+from salary_api.title_rules import get_title_aliases, resolve_title
+from salary_api.title_rules import router as title_rules_router
 
 app = FastAPI(title="Data & AI Salary API", version="0.2.0")
 app.include_router(profiles_router)
+app.include_router(title_rules_router)
 datasets: dict[UUID, Dataset] = {}
 SALARY_RESPONSES: dict[int | str, dict[str, str]] = {
     404: {"description": "Датасет или профиль с указанным ID не найден"},
@@ -21,8 +25,8 @@ SALARY_RESPONSES: dict[int | str, dict[str, str]] = {
 SalarySample = tuple[Series, Profile | None]
 
 
-@app.exception_handler(ProfileError)
-def handle_profile_error(_request: Request, error: ProfileError) -> JSONResponse:
+@app.exception_handler(SettingsError)
+def handle_settings_error(_request: Request, error: SettingsError) -> JSONResponse:
     return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
 
 
@@ -106,6 +110,7 @@ def get_salary_sample(
 ) -> SalarySample:
     """Получить зарплаты и настройки, применённые к выборке."""
     dataset = get_dataset(dataset_id)
+    title_aliases = get_title_aliases() if title and title.strip() else None
 
     try:
         salaries = select_salary_amounts(
@@ -115,6 +120,7 @@ def get_salary_sample(
             experience_level=experience_level,
             remote_ratio=remote_ratio,
             profile=profile,
+            title_aliases=title_aliases,
         )
     except EmptySalaryDataError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -188,11 +194,15 @@ def compare_job_titles(
 ) -> list[ProfiledJobTitleMedian | JobTitleMedian]:
     """Посчитать медиану отдельно для каждой должности с общими фильтрами."""
     selected_titles = [title.strip() for title in titles]
-    unique_titles = {title.casefold() for title in selected_titles}
+    title_aliases = get_title_aliases()
+    unique_titles = {resolve_title(title, title_aliases) for title in selected_titles}
     if "" in unique_titles or len(unique_titles) != len(selected_titles):
         raise HTTPException(
             status_code=422,
-            detail="Укажите две или три разные должности с непустыми названиями.",
+            detail=(
+                "Укажите две или три разные должности с непустыми названиями. "
+                "Связанные правилами названия считаются одной должностью."
+            ),
         )
 
     dataset = get_dataset(dataset_id)
@@ -207,6 +217,7 @@ def compare_job_titles(
                 experience_level=experience_level,
                 remote_ratio=remote_ratio,
                 profile=profile,
+                title_aliases=title_aliases,
             )
         except EmptySalaryDataError:
             median, rows_used = None, 0

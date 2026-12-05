@@ -1,8 +1,4 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -13,8 +9,9 @@ from pydantic import (
     Field,
     StringConstraints,
     TypeAdapter,
-    ValidationError,
 )
+
+from salary_api.settings_store import JsonStore, SettingsError
 
 DEFAULT_PROFILE_ID = "default"
 router = APIRouter(prefix="/profiles", tags=["Профили"])
@@ -36,10 +33,8 @@ class Profile(ProfileSettings):
     profile_id: str
 
 
-class ProfileError(RuntimeError):
+class ProfileError(SettingsError):
     """Ошибка работы с профилями."""
-
-    status_code = 500
 
 
 class ProfileNotFoundError(ProfileError):
@@ -57,46 +52,17 @@ class ProfileCalculationError(ProfileError):
 PROFILE_JSON = TypeAdapter(dict[str, Profile])
 
 
-class ProfileStore:
+class ProfileStore(JsonStore[Profile]):
     def __init__(self, path: Path) -> None:
-        self._path = path
-        self._lock = Lock()
-
-    def read(self) -> dict[str, Profile]:
-        with self._lock:
-            return self._load()
-
-    @contextmanager
-    def edit(self) -> Iterator[dict[str, Profile]]:
-        """Заблокировать чтение и запись до завершения изменения профилей."""
-        with self._lock:
-            profiles = self._load()
-            yield profiles
-            self._save(profiles)
+        super().__init__(path, PROFILE_JSON, "профилей", ProfileError)
 
     def _load(self) -> dict[str, Profile]:
-        try:
-            profiles = PROFILE_JSON.validate_json(self._path.read_bytes())
-        except FileNotFoundError:
-            profiles = {}
-        except (OSError, ValidationError) as error:
-            raise ProfileError("Не удалось прочитать файл профилей.") from error
-
+        profiles = super()._load()
         profiles.setdefault(
             DEFAULT_PROFILE_ID,
             Profile(profile_id=DEFAULT_PROFILE_ID, name="По умолчанию"),
         )
         return profiles
-
-    def _save(self, profiles: dict[str, Profile]) -> None:
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(dir=self._path.parent) as temp_folder:
-                temp_file = Path(temp_folder) / self._path.name
-                temp_file.write_bytes(PROFILE_JSON.dump_json(profiles, indent=2) + b"\n")
-                temp_file.replace(self._path)
-        except OSError as error:
-            raise ProfileError("Не удалось сохранить файл профилей.") from error
 
 
 store = ProfileStore(Path(".salary-insights") / "profiles.json")

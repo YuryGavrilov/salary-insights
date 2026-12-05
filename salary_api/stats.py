@@ -1,9 +1,11 @@
+from collections.abc import Mapping
 from math import isfinite
 
 import pandas as pd
 
 from salary_api.datasets import Dataset
 from salary_api.profiles import ProfileCalculationError, ProfileSettings
+from salary_api.title_rules import resolve_title
 
 
 class EmptySalaryDataError(ValueError):
@@ -44,6 +46,7 @@ def select_salary_amounts(
     experience_level: str | None = None,
     remote_ratio: int | None = None,
     profile: ProfileSettings | None = None,
+    title_aliases: Mapping[str, str] | None = None,
 ) -> pd.Series:
     """Отобрать положительные конечные зарплаты по заданным фильтрам."""
     if year is not None:
@@ -54,9 +57,11 @@ def select_salary_amounts(
 
     selected_title = (title or "").strip()
     if selected_title:
-        title_key = selected_title.casefold()
+        aliases = title_aliases or {}
+        title_key = resolve_title(selected_title, aliases)
         dataset = [
-            row for row in dataset if row["job_title"].strip().casefold() == title_key
+            row for row in dataset
+            if resolve_title(row["job_title"], aliases) == title_key
         ]
         if not dataset:
             raise EmptySalaryDataError(
