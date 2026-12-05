@@ -8,7 +8,12 @@ class EmptySalaryDataError(ValueError):
 
 
 def calculate_median_salary(
-    dataset: Dataset, *, year: int | None = None, title: str | None = None
+    dataset: Dataset,
+    *,
+    year: int | None = None,
+    title: str | None = None,
+    experience_level: str | None = None,
+    remote_ratio: int | None = None,
 ) -> tuple[float, int]:
     """Вернуть медиану зарплат в долларах и количество учтённых строк."""
     if year is not None:
@@ -26,6 +31,32 @@ def calculate_median_salary(
         if not dataset:
             raise EmptySalaryDataError(
                 f"В выборке нет записей по должности «{selected_title}»."
+            )
+
+    selected_level = (experience_level or "").strip().upper()
+    if selected_level:
+        dataset = [
+            row for row in dataset
+            if row["experience_level"].strip().upper() == selected_level
+        ]
+        if not dataset:
+            raise EmptySalaryDataError(
+                f"В выборке нет записей с уровнем опыта «{selected_level}»."
+            )
+
+    if remote_ratio is not None:
+        ratios = pd.to_numeric(
+            pd.Series([row["remote_ratio"] for row in dataset], dtype="string"),
+            errors="coerce",
+        )
+        matches = ratios.eq(remote_ratio).fillna(False)
+        dataset = [
+            row for row, matches_ratio in zip(dataset, matches, strict=True)
+            if matches_ratio
+        ]
+        if not dataset:
+            raise EmptySalaryDataError(
+                f"В выборке нет записей с долей удалённой работы {remote_ratio}%."
             )
 
     salaries = pd.Series([row["salary_in_usd"] for row in dataset], dtype="string")
