@@ -206,3 +206,68 @@ def test_dataset_without_valid_salaries_returns_422(endpoint: str) -> None:
     assert response.json() == {
         "detail": "В датасете нет положительных числовых зарплат."
     }
+
+
+def test_compare_applies_shared_filters_and_keeps_requested_order() -> None:
+    rows = [
+        ",".join(REQUIRED_COLUMNS),
+        "Data Analyst,100,2025,EN,100",
+        "Data Analyst,300,2025,EN,100",
+        "Data Analyst,500,2024,EN,100",
+        "ML Engineer,400,2025,EN,100",
+        "ML Engineer,700,2025,SE,100",
+        "ML Engineer,900,2025,EN,0",
+    ]
+    csv_content = "\n".join(rows).encode("utf-8")
+    with TestClient(app) as client:
+        upload = client.post(
+            "/datasets",
+            files={"file": ("salaries.csv", csv_content, "text/csv")},
+        )
+        assert upload.status_code == 201
+        response = client.get(
+            "/stats/compare",
+            params={
+                "dataset_id": upload.json()["dataset_id"],
+                "titles": [" ML Engineer ", "DATA ANALYST", "Data Engineer"],
+                "year": 2025,
+                "experience_level": "EN",
+                "remote_ratio": 100,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"title": "ML Engineer", "median_salary_usd": 400.0, "rows_used": 1},
+        {"title": "DATA ANALYST", "median_salary_usd": 200.0, "rows_used": 2},
+        {"title": "Data Engineer", "median_salary_usd": None, "rows_used": 0},
+    ]
+
+
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ["Data Analyst"],
+        ["Data Analyst", "Data Scientist", "ML Engineer", "Data Engineer"],
+        ["Data Analyst", " data analyst "],
+        ["Data Analyst", " "],
+    ],
+)
+def test_compare_rejects_invalid_titles(titles: list[str]) -> None:
+    with TestClient(app) as client:
+        response = client.get("/stats/compare", params={"titles": titles})
+
+    assert response.status_code == 422
+
+
+def test_compare_for_unknown_dataset_returns_404() -> None:
+    with TestClient(app) as client:
+        response = client.get(
+            "/stats/compare",
+            params={
+                "dataset_id": str(uuid4()),
+                "titles": ["Data Analyst", "ML Engineer"],
+            },
+        )
+
+    assert response.status_code == 404

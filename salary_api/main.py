@@ -33,6 +33,12 @@ class SalaryEstimate(BaseModel):
     rows_used: int
 
 
+class JobTitleMedian(BaseModel):
+    title: str
+    median_salary_usd: float | None
+    rows_used: int
+
+
 @app.post(
     "/datasets",
     status_code=201,
@@ -51,6 +57,13 @@ def upload_dataset(file: UploadFile) -> DatasetUpload:
     return DatasetUpload(dataset_id=dataset_id, rows=len(rows))
 
 
+def get_dataset(dataset_id: UUID | None) -> Dataset:
+    dataset = load_default_dataset() if dataset_id is None else datasets.get(dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Датасет с таким ID не найден.")
+    return dataset
+
+
 def get_salary_amounts(
     dataset_id: UUID | None = None,
     year: int | None = None,
@@ -59,9 +72,7 @@ def get_salary_amounts(
     remote_ratio: Annotated[int | None, Query(ge=0, le=100)] = None,
 ) -> Series:
     """Получить зарплаты по выбранному датасету и фильтрам."""
-    dataset = load_default_dataset() if dataset_id is None else datasets.get(dataset_id)
-    if dataset is None:
-        raise HTTPException(status_code=404, detail="Датасет с таким ID не найден.")
+    dataset = get_dataset(dataset_id)
 
     try:
         return select_salary_amounts(
@@ -102,3 +113,54 @@ def salary_estimate(salaries: Annotated[Series, Depends(get_salary_amounts)]) ->
         p75=float(quartiles.at[0.75]),
         rows_used=len(salaries),
     )
+
+
+@app.get(
+    "/stats/compare",
+    summary="Сравнить медианы зарплат по должностям",
+    responses={
+        404: SALARY_RESPONSES[404],
+        422: {"description": "Некорректные параметры сравнения"},
+    },
+)
+def compare_job_titles(
+    titles: Annotated[
+        list[str],
+        Query(min_length=2, max_length=3, description="Две или три должности"),
+    ],
+    dataset_id: UUID | None = None,
+    year: int | None = None,
+    experience_level: str | None = None,
+    remote_ratio: Annotated[int | None, Query(ge=0, le=100)] = None,
+) -> list[JobTitleMedian]:
+    """Посчитать медиану отдельно для каждой должности с общими фильтрами."""
+    selected_titles = [title.strip() for title in titles]
+    unique_titles = {title.casefold() for title in selected_titles}
+    if "" in unique_titles or len(unique_titles) != len(selected_titles):
+        raise HTTPException(
+            status_code=422,
+            detail="Укажите две или три разные должности с непустыми названиями.",
+        )
+
+    dataset = get_dataset(dataset_id)
+    results: list[JobTitleMedian] = []
+    for title in selected_titles:
+        median: float | None
+        try:
+            salaries = select_salary_amounts(
+                dataset,
+                title=title,
+                year=year,
+                experience_level=experience_level,
+                remote_ratio=remote_ratio,
+            )
+        except EmptySalaryDataError:
+            median, rows_used = None, 0
+        else:
+            median, rows_used = float(salaries.quantile(0.5)), len(salaries)
+
+        results.append(
+            JobTitleMedian(title=title, median_salary_usd=median, rows_used=rows_used)
+        )
+
+    return results
