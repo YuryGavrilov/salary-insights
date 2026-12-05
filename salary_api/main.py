@@ -1,19 +1,27 @@
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 from pandas import Series
 from pydantic import BaseModel
 
 from salary_api.datasets import Dataset, DatasetError, load_default_dataset, read_dataset
+from salary_api.profiles import ProfileError, router as profiles_router
 from salary_api.stats import EmptySalaryDataError, select_salary_amounts
 
 app = FastAPI(title="Data & AI Salary API", version="0.2.0")
+app.include_router(profiles_router)
 datasets: dict[UUID, Dataset] = {}
 SALARY_RESPONSES: dict[int | str, dict[str, str]] = {
     404: {"description": "Датасет с указанным ID не найден"},
     422: {"description": "Некорректный параметр или нет зарплат для расчёта"},
 }
+
+
+@app.exception_handler(ProfileError)
+def handle_profile_error(_request: Request, error: ProfileError) -> JSONResponse:
+    return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
 
 
 class DatasetUpload(BaseModel):
