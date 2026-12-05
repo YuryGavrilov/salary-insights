@@ -50,6 +50,10 @@ class ProtectedProfileError(ProfileError):
     status_code = 409
 
 
+class ProfileCalculationError(ProfileError):
+    status_code = 422
+
+
 PROFILE_JSON = TypeAdapter(dict[str, Profile])
 
 

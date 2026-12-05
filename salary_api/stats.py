@@ -1,10 +1,39 @@
+from math import isfinite
+
 import pandas as pd
 
 from salary_api.datasets import Dataset
+from salary_api.profiles import ProfileCalculationError, ProfileSettings
 
 
 class EmptySalaryDataError(ValueError):
     """В датасете нет зарплат для расчёта."""
+
+
+def apply_profile(salaries: pd.Series, profile: ProfileSettings) -> pd.Series:
+    """Очистить выборку и пересчитать зарплаты по настройкам профиля."""
+    if profile.outlier_k is not None:
+        quartiles = salaries.quantile([0.25, 0.75])
+        p25 = float(quartiles.at[0.25])
+        p75 = float(quartiles.at[0.75])
+        margin = profile.outlier_k * (p75 - p25)
+        salaries = salaries[salaries.between(p25 - margin, p75 + margin)]
+
+    if len(salaries) < profile.min_group_size:
+        raise EmptySalaryDataError(
+            f"Минимум записей для профиля {profile.min_group_size}, "
+            f"после фильтрации осталось {len(salaries)}."
+        )
+
+    factor = profile.exchange_rate * (1 - profile.tax_rate)
+    if profile.period == "month":
+        factor /= 12
+    if not isfinite(float(salaries.max()) * factor):
+        raise ProfileCalculationError(
+            "Курс профиля даёт слишком большую сумму для расчёта."
+        )
+
+    return salaries * factor
 
 
 def select_salary_amounts(
@@ -14,6 +43,7 @@ def select_salary_amounts(
     title: str | None = None,
     experience_level: str | None = None,
     remote_ratio: int | None = None,
+    profile: ProfileSettings | None = None,
 ) -> pd.Series:
     """Отобрать положительные конечные зарплаты по заданным фильтрам."""
     if year is not None:
@@ -65,5 +95,8 @@ def select_salary_amounts(
 
     if valid_amounts.empty:
         raise EmptySalaryDataError("В датасете нет положительных числовых зарплат.")
+
+    if profile is not None:
+        return apply_profile(valid_amounts, profile)
 
     return valid_amounts

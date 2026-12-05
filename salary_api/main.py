@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile
@@ -7,16 +7,18 @@ from pandas import Series
 from pydantic import BaseModel
 
 from salary_api.datasets import Dataset, DatasetError, load_default_dataset, read_dataset
-from salary_api.profiles import ProfileError, router as profiles_router
+from salary_api.profiles import Profile, ProfileError, get_profile
+from salary_api.profiles import router as profiles_router
 from salary_api.stats import EmptySalaryDataError, select_salary_amounts
 
 app = FastAPI(title="Data & AI Salary API", version="0.2.0")
 app.include_router(profiles_router)
 datasets: dict[UUID, Dataset] = {}
 SALARY_RESPONSES: dict[int | str, dict[str, str]] = {
-    404: {"description": "Датасет с указанным ID не найден"},
-    422: {"description": "Некорректный параметр или нет зарплат для расчёта"},
+    404: {"description": "Датасет или профиль с указанным ID не найден"},
+    422: {"description": "Некорректный параметр или невозможен расчёт"},
 }
+SalarySample = tuple[Series, Profile | None]
 
 
 @app.exception_handler(ProfileError)
@@ -47,6 +49,24 @@ class JobTitleMedian(BaseModel):
     rows_used: int
 
 
+class SalaryUnits(BaseModel):
+    currency: str
+    period: Literal["year", "month"]
+
+
+class ProfiledMedianSalary(SalaryUnits):
+    median_salary: float | None
+    rows_used: int
+
+
+class ProfiledSalaryEstimate(SalaryEstimate, SalaryUnits):
+    """Зарплатная вилка в единицах выбранного профиля."""
+
+
+class ProfiledJobTitleMedian(ProfiledMedianSalary):
+    title: str
+
+
 @app.post(
     "/datasets",
     status_code=201,
@@ -72,54 +92,78 @@ def get_dataset(dataset_id: UUID | None) -> Dataset:
     return dataset
 
 
-def get_salary_amounts(
+def get_selected_profile(profile_id: str | None = None) -> Profile | None:
+    return get_profile(profile_id) if profile_id is not None else None
+
+
+def get_salary_sample(
+    profile: Annotated[Profile | None, Depends(get_selected_profile)],
     dataset_id: UUID | None = None,
     year: int | None = None,
     title: str | None = None,
     experience_level: str | None = None,
     remote_ratio: Annotated[int | None, Query(ge=0, le=100)] = None,
-) -> Series:
-    """Получить зарплаты по выбранному датасету и фильтрам."""
+) -> SalarySample:
+    """Получить зарплаты и настройки, применённые к выборке."""
     dataset = get_dataset(dataset_id)
 
     try:
-        return select_salary_amounts(
+        salaries = select_salary_amounts(
             dataset,
             year=year,
             title=title,
             experience_level=experience_level,
             remote_ratio=remote_ratio,
+            profile=profile,
         )
     except EmptySalaryDataError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+    return salaries, profile
+
 
 @app.get(
     "/stats/median",
-    summary="Получить медиану зарплат в долларах",
+    summary="Получить медиану зарплат",
     responses=SALARY_RESPONSES,
 )
-def salary_median(salaries: Annotated[Series, Depends(get_salary_amounts)]) -> MedianSalary:
+def salary_median(
+    sample: Annotated[SalarySample, Depends(get_salary_sample)],
+) -> ProfiledMedianSalary | MedianSalary:
     """Посчитать медиану по записям, которые соответствуют фильтрам."""
-    return MedianSalary(
-        median_salary_usd=float(salaries.quantile(0.5)),
+    salaries, profile = sample
+    median = float(salaries.quantile(0.5))
+    if profile is None:
+        return MedianSalary(median_salary_usd=median, rows_used=len(salaries))
+    return ProfiledMedianSalary(
+        median_salary=median,
         rows_used=len(salaries),
+        currency=profile.currency,
+        period=profile.period,
     )
 
 
 @app.get(
     "/estimate",
-    summary="Получить зарплатную вилку в долларах",
+    summary="Получить зарплатную вилку",
     responses=SALARY_RESPONSES,
 )
-def salary_estimate(salaries: Annotated[Series, Depends(get_salary_amounts)]) -> SalaryEstimate:
+def salary_estimate(
+    sample: Annotated[SalarySample, Depends(get_salary_sample)],
+) -> ProfiledSalaryEstimate | SalaryEstimate:
     """Посчитать 25-й, 50-й и 75-й процентили зарплат."""
+    salaries, profile = sample
     quartiles = salaries.quantile([0.25, 0.5, 0.75])
-    return SalaryEstimate(
+    estimate = SalaryEstimate(
         p25=float(quartiles.at[0.25]),
         median=float(quartiles.at[0.5]),
         p75=float(quartiles.at[0.75]),
         rows_used=len(salaries),
+    )
+    if profile is None:
+        return estimate
+    return ProfiledSalaryEstimate(
+        **estimate.model_dump(), currency=profile.currency, period=profile.period
     )
 
 
@@ -128,7 +172,7 @@ def salary_estimate(salaries: Annotated[Series, Depends(get_salary_amounts)]) ->
     summary="Сравнить медианы зарплат по должностям",
     responses={
         404: SALARY_RESPONSES[404],
-        422: {"description": "Некорректные параметры сравнения"},
+        422: SALARY_RESPONSES[422],
     },
 )
 def compare_job_titles(
@@ -136,11 +180,12 @@ def compare_job_titles(
         list[str],
         Query(min_length=2, max_length=3, description="Две или три должности"),
     ],
+    profile: Annotated[Profile | None, Depends(get_selected_profile)],
     dataset_id: UUID | None = None,
     year: int | None = None,
     experience_level: str | None = None,
     remote_ratio: Annotated[int | None, Query(ge=0, le=100)] = None,
-) -> list[JobTitleMedian]:
+) -> list[ProfiledJobTitleMedian | JobTitleMedian]:
     """Посчитать медиану отдельно для каждой должности с общими фильтрами."""
     selected_titles = [title.strip() for title in titles]
     unique_titles = {title.casefold() for title in selected_titles}
@@ -151,7 +196,7 @@ def compare_job_titles(
         )
 
     dataset = get_dataset(dataset_id)
-    results: list[JobTitleMedian] = []
+    results: list[ProfiledJobTitleMedian | JobTitleMedian] = []
     for title in selected_titles:
         median: float | None
         try:
@@ -161,14 +206,26 @@ def compare_job_titles(
                 year=year,
                 experience_level=experience_level,
                 remote_ratio=remote_ratio,
+                profile=profile,
             )
         except EmptySalaryDataError:
             median, rows_used = None, 0
         else:
             median, rows_used = float(salaries.quantile(0.5)), len(salaries)
 
-        results.append(
-            JobTitleMedian(title=title, median_salary_usd=median, rows_used=rows_used)
-        )
+        if profile is None:
+            results.append(
+                JobTitleMedian(title=title, median_salary_usd=median, rows_used=rows_used)
+            )
+        else:
+            results.append(
+                ProfiledJobTitleMedian(
+                    title=title,
+                    median_salary=median,
+                    rows_used=rows_used,
+                    currency=profile.currency,
+                    period=profile.period,
+                )
+            )
 
     return results
